@@ -5,6 +5,8 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { createRouter } from './routes.js';
+import { openDatabase } from '../infrastructure/db/sqlite.js';
+import { QueueService } from '../application/queue-service.js';
 
 function fakeConfig(overrides = {}) {
   return {
@@ -39,6 +41,15 @@ function fakeDeps(overrides = {}) {
 
 function makeRouter({ config, ...depOverrides } = {}) {
   return createRouter({ config: config || fakeConfig(), ...fakeDeps(), ...depOverrides });
+}
+
+function postReq(url, body, headers = {}) {
+  const req = fakeReq({ method: 'POST', url, headers });
+  const payload = Buffer.from(JSON.stringify(body));
+  req[Symbol.asyncIterator] = async function* () {
+    yield payload;
+  };
+  return req;
 }
 
 function fakeReq({ method = 'GET', url = '/', headers = {} } = {}) {
@@ -272,4 +283,56 @@ test('GET /api/voices still returns 200 with an empty catalog when no vbeeAdapte
   const body = JSON.parse(res.body.toString());
   assert.equal(body.ok, true);
   assert.deepEqual(body.voices, []);
+});
+
+test('POST /api/queue stores control_mode and ignores executionMode', async () => {
+  const db = openDatabase(':memory:');
+  const queueService = new QueueService(db, { defaultControlMode: 'request_injection' });
+  const route = makeRouter({ queueService });
+  const res = fakeRes();
+
+  await route(postReq('/api/queue', {
+    content: 'xin chao',
+    control_mode: 'ui_control',
+    executionMode: 'vbee_preview_download',
+    provider: 'vbee'
+  }), res);
+
+  assert.equal(res.statusCode, 201);
+  const body = JSON.parse(res.body.toString());
+  assert.equal(body.job.control_mode, 'ui_control');
+  assert.equal(body.job.content, 'xin chao');
+});
+
+test('POST /api/queue without control_mode uses the queue default', async () => {
+  const db = openDatabase(':memory:');
+  const queueService = new QueueService(db, { defaultControlMode: 'request_injection' });
+  const route = makeRouter({ queueService });
+  const res = fakeRes();
+
+  await route(postReq('/api/queue', { content: 'no mode' }), res);
+
+  assert.equal(res.statusCode, 201);
+  assert.equal(JSON.parse(res.body.toString()).job.control_mode, 'request_injection');
+});
+
+test('POST /api/queue rejects vbee_preview_download as a control_mode', async () => {
+  const db = openDatabase(':memory:');
+  const queueService = new QueueService(db);
+  const route = makeRouter({ queueService });
+  const res = fakeRes();
+
+  await route(postReq('/api/queue', { content: 'bad', control_mode: 'vbee_preview_download' }), res);
+
+  assert.equal(res.statusCode, 400);
+  assert.equal(JSON.parse(res.body.toString()).error, 'invalid control_mode');
+});
+
+test('POST /api/settings is not a control-mode endpoint', async () => {
+  const route = makeRouter();
+  const res = fakeRes();
+
+  await route(postReq('/api/settings', { control_mode: 'fake' }), res);
+
+  assert.equal(res.statusCode, 404);
 });

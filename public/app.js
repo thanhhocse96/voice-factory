@@ -1,3 +1,12 @@
+const CONTROL_MODES = new Set(['fake', 'ui_control', 'request_injection']);
+
+function readStoredControlMode() {
+  const value = localStorage.getItem('vf.controlMode');
+  return CONTROL_MODES.has(value) ? value : null;
+}
+
+let controlModeChosen = readStoredControlMode() !== null;
+
 const state = {
   health: null,
   jobs: [],
@@ -23,6 +32,7 @@ const el = {
   gatewayTokenInput: document.querySelector('#gatewayToken'),
   connectionMessage: document.querySelector('#connectionMessage'),
   queueForm: document.querySelector('#queueForm'),
+  controlMode: document.querySelector('#controlMode'),
   content: document.querySelector('#content'),
   voiceCode: document.querySelector('#voiceCode'),
   voiceList: document.querySelector('#voiceList'),
@@ -114,11 +124,18 @@ function renderHealth() {
   el.dbValue.textContent = health?.db || '-';
   el.browserValue.textContent = health?.browserCdp || '-';
   el.workerValue.textContent = health?.worker || '-';
+  syncControlModeFromHealth();
+}
+
+function syncControlModeFromHealth() {
+  if (!el.controlMode || controlModeChosen) return;
+  const adapter = state.health && state.health.runtime && state.health.runtime.vbeeAdapter;
+  el.controlMode.value = adapter === 'vbee-preview' ? 'request_injection' : 'fake';
 }
 
 function renderQueue() {
   if (state.jobs.length === 0) {
-    el.queueRows.innerHTML = '<tr><td colspan="4" class="empty">No jobs yet.</td></tr>';
+    el.queueRows.innerHTML = '<tr><td colspan="5" class="empty">No jobs yet.</td></tr>';
     return;
   }
 
@@ -127,6 +144,7 @@ function renderQueue() {
       <td><span class="badge ${escapeHtml(job.status)}">${escapeHtml(job.status)}</span></td>
       <td><span class="cell-truncate">${escapeHtml(trimText(job.content, 86))}</span></td>
       <td>${escapeHtml(job.voice_code)}</td>
+      <td>${escapeHtml(job.control_mode || '-')}</td>
       <td>${escapeHtml(job.created_at)}</td>
     </tr>
   `).join('');
@@ -283,16 +301,28 @@ async function addQueue(event) {
   setMessage('Adding job...');
 
   try {
-    await apiFetch('/api/queue', {
+    const body = {
+      content: el.content.value,
+      voice_code: resolveVoiceCode(el.voiceCode.value),
+      speed: Number(el.speed.value || 1.05),
+      incognito: el.incognito.checked ? 1 : 0
+    };
+    if (controlModeChosen || state.health) {
+      body.control_mode = CONTROL_MODES.has(el.controlMode.value) ? el.controlMode.value : 'fake';
+    }
+
+    const data = await apiFetch('/api/queue', {
       method: 'POST',
-      body: JSON.stringify({
-        content: el.content.value,
-        voice_code: resolveVoiceCode(el.voiceCode.value),
-        speed: Number(el.speed.value || 1.05),
-        incognito: el.incognito.checked ? 1 : 0
-      })
+      body: JSON.stringify(body)
     });
-    setMessage('Job added. Fake worker will finalize it shortly.');
+    if (data.job && CONTROL_MODES.has(data.job.control_mode)) {
+      controlModeChosen = true;
+      el.controlMode.value = data.job.control_mode;
+      localStorage.setItem('vf.controlMode', data.job.control_mode);
+    }
+    setMessage(data.job && data.job.control_mode && data.job.control_mode !== 'fake'
+      ? 'Job added. The worker will run the saved control mode.'
+      : 'Job added. Fake worker will finalize it shortly.');
     await refreshQueue();
     window.setTimeout(refreshAll, 1300);
   } catch (error) {
@@ -346,6 +376,15 @@ function applyTheme(theme) {
 el.connectionForm.addEventListener('submit', saveConnectionSettings);
 el.gatewayBaseUrlInput.value = state.gatewayBaseUrl;
 el.gatewayTokenInput.value = state.gatewayToken;
+
+const storedControlMode = readStoredControlMode();
+if (storedControlMode && el.controlMode) el.controlMode.value = storedControlMode;
+
+el.controlMode.addEventListener('change', () => {
+  if (!CONTROL_MODES.has(el.controlMode.value)) return;
+  controlModeChosen = true;
+  localStorage.setItem('vf.controlMode', el.controlMode.value);
+});
 
 el.queueForm.addEventListener('submit', addQueue);
 el.refreshQueue.addEventListener('click', refreshQueue);

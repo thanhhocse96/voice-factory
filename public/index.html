@@ -79,6 +79,16 @@
             <textarea id="content" name="content" rows="7">Xin chao, day la job fake dau tien.</textarea>
           </div>
 
+          <div class="field field-full">
+            <label for="controlMode">Control mode</label>
+            <select id="controlMode" name="controlMode">
+              <option value="fake">Fake (no browser)</option>
+              <option value="ui_control">UI control (type in studio)</option>
+              <option value="request_injection">Request injection (in-page session)</option>
+            </select>
+            <p class="hint" id="controlModeHint">Connection token is the Gateway token. Request mode captures the studio session in-page. UI control uses the voice and speed already selected in the studio and rejects text over 800 characters.</p>
+          </div>
+
           <div class="field">
             <label for="voiceCode">Voice</label>
             <input id="voiceCode" name="voiceCode" list="voiceList" autocomplete="off" value="fake_voice">
@@ -124,6 +134,7 @@
                   <th>Status</th>
                   <th>Text</th>
                   <th>Voice</th>
+                  <th>Mode</th>
                   <th>Created</th>
                 </tr>
               </thead>

@@ -45,3 +45,44 @@ test('PlaywrightCdpAdapter degrades when CDP fetch fails', async () => {
   assert.equal(health.degraded, true);
   assert.match(health.error, /ECONNREFUSED/);
 });
+
+test('BrowserService.withPage serializes callers and does not connect by itself', async () => {
+  let active = 0;
+  let maxActive = 0;
+  let connects = 0;
+  const adapter = {
+    async connect() { connects += 1; },
+    async withPage(fn) {
+      active += 1;
+      maxActive = Math.max(maxActive, active);
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      active -= 1;
+      return fn('page');
+    }
+  };
+  const service = new BrowserService({ adapter });
+
+  const results = await Promise.all([
+    service.withPage(async (page) => page),
+    service.withPage(async (page) => page)
+  ]);
+
+  assert.deepEqual(results, ['page', 'page']);
+  assert.equal(maxActive, 1);
+  assert.equal(connects, 0);
+});
+
+test('BrowserService.withPage keeps the queue moving after a failure', async () => {
+  let calls = 0;
+  const adapter = {
+    async withPage(fn) {
+      calls += 1;
+      if (calls === 1) throw new Error('boom');
+      return fn('page');
+    }
+  };
+  const service = new BrowserService({ adapter });
+
+  await assert.rejects(() => service.withPage(async () => 'first'), /boom/);
+  assert.equal(await service.withPage(async (page) => page), 'page');
+});

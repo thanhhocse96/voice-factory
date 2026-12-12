@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { VbeePreviewAdapter, redactSensitiveFields } from './vbee-preview.js';
+import { VbeePreviewAdapter, redactSensitiveFields, uiControlTypingTimeoutMs } from './vbee-preview.js';
 
 const PREVIEW_BUTTON_SELECTOR = '#try-listening';
 const RESTORE_DIALOG_SELECTOR = '[data-id="reload-prev-session"]';
@@ -109,6 +109,7 @@ test('VbeePreviewAdapter maps a successful preview flow to the normalized shape'
   assert.equal(result.audioUrl, 'https://cdn.example/preview.mp3');
   assert.equal(result.localAudioPath, null);
   assert.equal(result.metadata.voiceCode, 'hn-female-1');
+  assert.equal(result.metadata.controlMode, 'request_injection');
   assert.equal(result.metadata.executionMode, 'vbee_preview_download');
   assert.equal(result.metadata.format, 'mp3');
 });
@@ -490,4 +491,210 @@ test('listVoices maps a failed catalog request to a warning with no voices', asy
   assert.equal(catalog.ok, true);
   assert.deepEqual(catalog.voices, []);
   assert.match(catalog.warning, /http-500/);
+});
+
+function fakeUiControlPage({
+  url = 'https://studio.vbee.vn/studio/text-to-speech',
+  hasPreviewButton = true,
+  hasRestoreDialog = false,
+  hasEditorWrapper = true,
+  hasEditor = true,
+  pressError = null,
+  clickError = null,
+  emitAudioOnClick = false
+} = {}) {
+  const calls = [];
+  const wsListeners = [];
+  const page = {
+    calls,
+    url: () => url,
+    goto: async (target) => { calls.push(['goto', target]); },
+    reload: async () => { calls.push(['reload']); },
+    waitForTimeout: async (ms) => { calls.push(['waitForTimeout', ms]); },
+    addInitScript: async () => { calls.push(['addInitScript']); },
+    evaluate: async () => { calls.push(['evaluate']); },
+    waitForFunction: async () => { calls.push(['waitForFunction']); },
+    keyboard: {
+      press: async (key) => { calls.push(['keyboard.press', key]); }
+    },
+    on(event, fn) {
+      calls.push(['on', event]);
+      if (event === 'websocket') wsListeners.push(fn);
+    },
+    off(event, fn) {
+      calls.push(['off', event]);
+      if (event !== 'websocket') return;
+      const index = wsListeners.indexOf(fn);
+      if (index !== -1) wsListeners.splice(index, 1);
+    },
+    locator(selector) {
+      calls.push(['locator', selector]);
+      if (selector === PREVIEW_BUTTON_SELECTOR) {
+        return {
+          count: async () => (hasPreviewButton ? 1 : 0),
+          waitFor: async () => { calls.push(['previewButton.waitFor']); },
+          click: async (opts) => {
+            calls.push(['previewButton.click', opts]);
+            if (clickError) throw clickError;
+            if (emitAudioOnClick) emitSuccess();
+          }
+        };
+      }
+      if (selector === RESTORE_DIALOG_SELECTOR) {
+        return {
+          count: async () => (hasRestoreDialog ? 1 : 0),
+          click: async () => { calls.push(['restoreDialog.click']); }
+        };
+      }
+      if (selector === '#editor-wrapper') {
+        return { count: async () => (hasEditorWrapper ? 1 : 0) };
+      }
+      if (selector === '#editor-wrapper [contenteditable="true"]') {
+        return editor;
+      }
+      throw new Error(`unexpected selector: ${selector}`);
+    }
+  };
+
+  const editor = {
+    page: () => page,
+    count: async () => (hasEditor ? 1 : 0),
+    click: async () => { calls.push(['editor.click']); },
+    pressSequentially: async (text, opts) => {
+      calls.push(['editor.pressSequentially', text, opts]);
+      if (pressError) throw pressError;
+    }
+  };
+
+  function emitSuccess() {
+    const handlers = {};
+    const ws = {
+      url: () => SYNTHESIS_WS_URL,
+      on(event, fn) { handlers[event] = fn; },
+      off(event) { delete handlers[event]; }
+    };
+    for (const listener of wsListeners) listener(ws);
+    const frames = [
+      ['framesent', { type: 'INIT', accessToken: 'super-secret-jwt' }],
+      ['framereceived', { type: 'INIT', status: 1 }],
+      ['framesent', { type: 'SYNTHESIS', accessToken: 'super-secret-jwt', payload: { text: 'hi' } }],
+      ['framereceived', { type: 'SYNTHESIS', result: { status: 'IN_PROGRESS' } }],
+      ['framereceived', { type: 'SYNTHESIS', result: { status: 'SUCCESS', audio_link: 'https://cdn.example/ui.mp3', request_id: 'ui-1' } }]
+    ];
+    for (const [event, body] of frames) handlers[event]({ payload: JSON.stringify(body) });
+  }
+
+  return page;
+}
+
+test('ui_control typing timeout grows with length and caps at 30s', () => {
+  assert.equal(uiControlTypingTimeoutMs(0), 5000);
+  assert.equal(uiControlTypingTimeoutMs(8), 5160);
+  assert.equal(uiControlTypingTimeoutMs(800), 21000);
+  assert.equal(uiControlTypingTimeoutMs(5000), 30000);
+});
+
+test('ui_control types into the studio editor and does not capture a token or call the direct API', async () => {
+  const page = fakeUiControlPage({ emitAudioOnClick: true });
+  const browserService = fakeBrowserService(page);
+  const adapter = new VbeePreviewAdapter({ browserService, actionDelayMs: 0 });
+
+  const result = await adapter.synthesizeUiControl({
+    id: 'job-ui',
+    voice_code: 'queued-voice',
+    speed: 1.2,
+    content: 'Xin chao'
+  });
+
+  assert.equal(result.metadata.controlMode, 'ui_control');
+  assert.equal(result.metadata.executionMode, 'vbee_preview_download');
+  assert.equal(result.metadata.voiceSource, 'studio-ui-selection');
+  assert.equal(result.metadata.voiceCode, 'queued-voice');
+  assert.equal(result.audioUrl, 'https://cdn.example/ui.mp3');
+  assert.equal(JSON.stringify(result).includes('super-secret-jwt'), false);
+
+  const names = page.calls.map(([name]) => name);
+  assert.ok(!names.includes('addInitScript'));
+  assert.ok(!names.includes('evaluate'));
+  assert.ok(!names.includes('waitForFunction'));
+
+  const typed = page.calls.find(([name]) => name === 'editor.pressSequentially');
+  assert.deepEqual(typed[1], 'Xin chao');
+  assert.equal(typed[2].delay, 20);
+  assert.equal(typed[2].timeout, uiControlTypingTimeoutMs('Xin chao'.length));
+
+  const editorClickIdx = names.indexOf('editor.click');
+  const onIdx = names.indexOf('on');
+  const clickIdx = names.indexOf('previewButton.click');
+  assert.ok(editorClickIdx > 0);
+  assert.ok(!names.slice(0, editorClickIdx).includes('keyboard.press'));
+  assert.ok(!names.slice(0, editorClickIdx).includes('editor.pressSequentially'));
+  assert.ok(onIdx !== -1 && onIdx < clickIdx);
+});
+
+test('ui_control rejects text over 800 characters before opening a page', async () => {
+  const browserService = fakeBrowserService();
+  const adapter = new VbeePreviewAdapter({ browserService, ...noopSteps() });
+
+  await assert.rejects(
+    () => adapter.synthesizeUiControl({ id: 'job-long', voice_code: 'v', content: 'a'.repeat(801) }),
+    /Use request_injection/
+  );
+  assert.deepEqual(browserService.calls, []);
+});
+
+test('ui_control reports a typing stall instead of hanging', async () => {
+  const page = fakeUiControlPage({ pressError: new Error('Timeout 5160ms exceeded') });
+  const adapter = new VbeePreviewAdapter({ browserService: fakeBrowserService(page), actionDelayMs: 0 });
+
+  await assert.rejects(
+    () => adapter.synthesizeUiControl({ id: 'job-stall', voice_code: 'v', content: 'Xin chao' }),
+    /typing stalled/
+  );
+});
+
+test('ui_control reports a disabled preview button timeout', async () => {
+  const page = fakeUiControlPage({ clickError: new Error('Timeout 30000ms exceeded') });
+  const adapter = new VbeePreviewAdapter({
+    browserService: fakeBrowserService(page),
+    actionDelayMs: 0,
+    capturePreviewAudioUrl: async () => ({ audioUrl: 'https://cdn.example/unused.mp3' })
+  });
+
+  await assert.rejects(
+    () => adapter.synthesizeUiControl({ id: 'job-disabled', voice_code: 'v', content: 'hi' }),
+    /could not click #try-listening/
+  );
+});
+
+test('ui_control refuses a mobile studio URL without typing', async () => {
+  const page = fakeUiControlPage({ url: 'https://studio.vbee.vn/m/text-to-speech' });
+  const adapter = new VbeePreviewAdapter({ browserService: fakeBrowserService(page), actionDelayMs: 0 });
+
+  await assert.rejects(
+    () => adapter.synthesizeUiControl({ id: 'job-mobile', voice_code: 'v', content: 'hi' }),
+    /mobile studio URL/
+  );
+  assert.ok(!page.calls.some(([name]) => name === 'editor.pressSequentially'));
+});
+
+test('ui_control fails when #editor-wrapper is missing', async () => {
+  const page = fakeUiControlPage({ hasEditorWrapper: false });
+  const adapter = new VbeePreviewAdapter({ browserService: fakeBrowserService(page), actionDelayMs: 0 });
+
+  await assert.rejects(
+    () => adapter.synthesizeUiControl({ id: 'job-wrapper', voice_code: 'v', content: 'hi' }),
+    /#editor-wrapper/
+  );
+});
+
+test('ui_control fails on a login redirect', async () => {
+  const page = fakeUiControlPage({ url: 'https://auth.vbee.vn/login?next=studio' });
+  const adapter = new VbeePreviewAdapter({ browserService: fakeBrowserService(page), actionDelayMs: 0 });
+
+  await assert.rejects(
+    () => adapter.synthesizeUiControl({ id: 'job-login', voice_code: 'v', content: 'hi' }),
+    /auth\.vbee\.vn\/login/
+  );
+  assert.ok(!page.calls.some(([name]) => name === 'editor.pressSequentially'));
 });

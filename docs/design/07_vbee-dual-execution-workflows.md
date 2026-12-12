@@ -1,5 +1,7 @@
 # Vbee Dual Execution Workflows
 
+> Trục `control_mode` (`fake`, `ui_control`, `request_injection`) nằm ở [13_studio-control-mode.md](13_studio-control-mode.md). Tài liệu này vẫn chỉ mô tả `executionMode`: `vbee_preview_download` và `vbee_official_download`. Hai trục không đổi tên cho nhau.
+
 ## Purpose
 
 Vbee integration has two valid execution workflows. VoiceFactory must allow a text list to mix both workflows per item, then route jobs to workers by execution mode.

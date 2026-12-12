@@ -13,6 +13,7 @@ test('FakeVbeeAdapter returns normalized contract shape', async () => {
   assert.equal(result.audioUrl, null);
   assert.equal(result.localAudioPath, null);
   assert.equal(result.metadata.voiceCode, 'hn-female-1');
+  assert.equal(result.metadata.controlMode, 'fake');
   assert.equal(result.metadata.executionMode, 'fake');
   assert.deepEqual(result.metadata.protocolWarnings, []);
 });

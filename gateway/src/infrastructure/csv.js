@@ -5,6 +5,7 @@ export const QUEUE_CSV_COLUMNS = [
   'status',
   'content',
   'voice_code',
+  'control_mode',
   'speed',
   'incognito',
   'project_id',

@@ -16,6 +16,7 @@ CREATE TABLE IF NOT EXISTS tts_queue (
   content TEXT NOT NULL,
   voice_code TEXT NOT NULL,
   speed REAL DEFAULT 1.05,
+  control_mode TEXT NOT NULL DEFAULT 'fake',
   incognito INTEGER DEFAULT 0,
   project_id INTEGER REFERENCES projects(id),
   group_id TEXT,
@@ -67,11 +68,19 @@ CREATE INDEX IF NOT EXISTS idx_tts_queue_status_priority
 ON tts_queue(status, priority, created_at);
 `;
 
+export function ensureColumn(db, table, column, definition) {
+  const columns = db.prepare(`PRAGMA table_info(${table})`).all();
+  if (columns.some((row) => row.name === column)) return;
+  db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
+}
+
 export function openDatabase(dbPath) {
   fs.mkdirSync(path.dirname(dbPath), { recursive: true });
   const db = new DatabaseSync(dbPath);
   db.exec('PRAGMA journal_mode = WAL;');
   db.exec('PRAGMA synchronous = NORMAL;');
   db.exec(schema);
+  // CREATE TABLE IF NOT EXISTS does not add columns to a database that already exists.
+  ensureColumn(db, 'tts_queue', 'control_mode', "TEXT NOT NULL DEFAULT 'fake'");
   return db;
 }

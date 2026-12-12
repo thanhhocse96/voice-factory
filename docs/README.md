@@ -65,12 +65,13 @@ After adding, moving, or renaming a docs file, update this index.
 4. [Migration Plan To Gateway Core](design/04_migration-plan-to-gateway-core.md)
 5. [Critique Response And Plan Amendments](design/05_critique-response-and-plan-amendments.md)
 6. [VoiceFactory Provider Adapter Contract](design/06_voicefactory-provider-adapter-contract.md) — includes "Authentication and Credential Handling (Architecture Notes for Planning)" section (browser-session model, boundaries, no leak of JWT to core)
-7. [Vbee Dual Execution Workflows](design/07_vbee-dual-execution-workflows.md)
+7. [Vbee Dual Execution Workflows](design/07_vbee-dual-execution-workflows.md) — cặp `executionMode` preview/official. Trục `control_mode` nằm ở design 13; đầu file 07 chỉ trỏ sang, không đổi cặp preview/official.
 8. [Usable Build and Distributed Deployment Plan](design/08_usable-build-and-distributed-deployment.md) — approved plan (2026-07-12) cho executor Sonnet: Phase C (real voice creation, Playwright approved), Phase D (Tauri remote + Tailscale + token auth/CORS), Phase E (OneDrive hybrid export), Phase F (Sound Editor extension point). Kèm PM risk assessment.
 9. [Test Suite Plan](design/09_test-suite-plan.md) — kế hoạch cho test agent độc lập: behavior checklist P1-P3 (job-runner, queue-service, file-service, routes, sqlite), seams/fixtures (in-memory DB, adapter contract design/06, recorder frames), node --test only.
 10. [Startup Race Quick Fix Plan](design/10_startup-race-quick-fix-plan.md) — implemented in M2_017. Hướng sửa nhanh cho lỗi race ở M2_016 (cửa sổ Tauri load Gateway URL trước khi Gateway sẵn sàng): đảo thứ tự trong lib.rs setup() — chỉ tạo cửa sổ sau khi start_gateway() xong. Đánh đổi: cửa sổ không hiện gì trong lúc chờ (tới 12s).
 11. [Startup Splash Screen Proper Fix Plan](design/11_startup-splash-screen-proper-fix-plan.md) — PLAN, chưa thực thi. Hướng làm tử tế cho cùng vấn đề: trang splash.html nhúng sẵn (không phụ thuộc Gateway) poll gateway_runtime_status (lệnh Tauri có sẵn) rồi tự điều hướng sang UI thật khi sẵn sàng, có xử lý lỗi/nút thử lại. Cần đổi setup() sang chạy start_gateway() trên thread nền (không block cửa sổ) — việc lớn hơn plan 10 đáng kể, effort ước tính vài giờ.
 12. [Voice Selection: API vs DOM, và Gap Analysis Tính Năng](design/12_voice-selection-api-vs-dom-and-feature-gaps.md) — RESEARCH (2026-09-22). Khuyến nghị chọn giọng bằng API, không DOM (Vbee có catalog API `GET /api/v1/voices` + SDK; DOM M2_014 không có slug→row mapping và có bug click bị dialog chặn; `GET /api/public/v1/voices` test live bị 401 — lane khả thi nhất là studio session-token như M2_019). Đề xuất 6-bước: capture endpoint catalog studio → `getVoices()` trong page context → `GET /api/voices` → UI picker → validate `voice_code` khi queue → lane official M4. Kèm bảng gap analysis 15 tính năng thiếu sót map roadmap M3–M10 + MVP cut line.
+13. [Studio Control Mode](design/13_studio-control-mode.md) — spec sau phản biện. Ba mode `fake` / `ui_control` / `request_injection` trên form queue, lưu trên dòng job. Trục này khác `executionMode` của design 07. `VBEE_ADAPTER` chỉ còn catalog, nhãn health, và mặc định khi request bỏ trống field.
 
 ## Learning
 
@@ -84,6 +85,14 @@ After adding, moving, or renaming a docs file, update this index.
 4. [Critique Prompt Tool](artifacts/critique-prompt-tool.html) — the interactive new tool used to generate structured design reviews for the migration plan
 
 ## Implemented Milestone Docs
+
+### F1 - Studio control mode
+
+Nằm ngoài checklist M2 hiện tại. Người dùng yêu cầu phản biện rồi code, và lưu doc để xem.
+
+1. [Phản biện plan](milestones/F1_000_studio-control-mode-critique.md) — 10 điểm, verdict keep/change/drop, chỗ code khác plan gốc.
+2. [Đã code](milestones/F1_001_studio-control-mode.md) — workflow, file, cách kiểm tra, giới hạn.
+3. [Test report](milestones/F1_001_studio-control-mode-test-report.md) — `npm run test:m2` 102/102. Chưa chạy studio live, chưa bấm UI trên browser.
 
 ### M0 - Gateway Core Fake End-to-End
 

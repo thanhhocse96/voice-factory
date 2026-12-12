@@ -1,6 +1,25 @@
 import crypto from 'node:crypto';
 
-function normalizeJob(input) {
+const CONTROL_MODES = new Set(['fake', 'ui_control', 'request_injection']);
+
+function resolveControlMode(input, defaultControlMode) {
+  const snake = input.control_mode;
+  const camel = input.controlMode;
+  const raw = snake != null && String(snake).trim() !== ''
+    ? snake
+    : (camel != null && String(camel).trim() !== '' ? camel : '');
+  if (String(raw).trim() === '') return defaultControlMode;
+
+  const mode = String(raw).trim();
+  if (!CONTROL_MODES.has(mode)) {
+    const error = new Error('invalid control_mode');
+    error.statusCode = 400;
+    throw error;
+  }
+  return mode;
+}
+
+function normalizeJob(input, defaultControlMode) {
   return {
     id: crypto.randomUUID(),
     content: String(input.content || '').trim(),
@@ -9,17 +28,22 @@ function normalizeJob(input) {
     incognito: input.incognito ? 1 : 0,
     project_id: input.project_id ?? input.projectId ?? null,
     group_id: input.group_id ?? input.groupId ?? null,
-    priority: Number(input.priority ?? 5)
+    priority: Number(input.priority ?? 5),
+    control_mode: resolveControlMode(input, defaultControlMode)
   };
 }
 
 export class QueueService {
-  constructor(db) {
+  constructor(db, { defaultControlMode = 'fake' } = {}) {
+    if (!CONTROL_MODES.has(defaultControlMode)) {
+      throw new Error(`invalid default control_mode: ${defaultControlMode}`);
+    }
     this.db = db;
+    this.defaultControlMode = defaultControlMode;
   }
 
   createJob(input) {
-    const job = normalizeJob(input);
+    const job = normalizeJob(input, this.defaultControlMode);
     if (!job.content) {
       const error = new Error('content is required');
       error.statusCode = 400;
@@ -28,8 +52,8 @@ export class QueueService {
 
     this.db.prepare(`
       INSERT INTO tts_queue (
-        id, content, voice_code, speed, incognito, project_id, group_id, priority, status
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending')
+        id, content, voice_code, speed, incognito, project_id, group_id, priority, control_mode, status
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending')
     `).run(
       job.id,
       job.content,
@@ -38,7 +62,8 @@ export class QueueService {
       job.incognito,
       job.project_id,
       job.group_id,
-      job.priority
+      job.priority,
+      job.control_mode
     );
 
     return this.getJob(job.id);

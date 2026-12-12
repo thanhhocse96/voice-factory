@@ -34,6 +34,7 @@ test('queueToCsv and assetsToCsv only emit their declared columns', () => {
     status: 'done',
     content: 'Xin chao',
     voice_code: 'fake_voice',
+    control_mode: 'request_injection',
     speed: 1.05,
     incognito: 1,
     file_path: '/secret/local/path.mp3',
@@ -43,6 +44,8 @@ test('queueToCsv and assetsToCsv only emit their declared columns', () => {
   assert.equal(queueCsv.includes('ignored'), false);
   assert.match(queueCsv, /job-1/);
   assert.match(queueCsv, /Xin chao/);
+  assert.match(queueCsv, /control_mode/);
+  assert.match(queueCsv, /request_injection/);
 
   const assetCsv = assetsToCsv([{
     id: 'asset-1',

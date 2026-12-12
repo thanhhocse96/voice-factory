@@ -7,6 +7,7 @@ export class FakeVbeeAdapter {
       localAudioPath: null,
       metadata: {
         voiceCode: job.voice_code,
+        controlMode: 'fake',
         executionMode: 'fake',
         format: null,
         protocolWarnings: [],

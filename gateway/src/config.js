@@ -22,7 +22,9 @@ export function loadConfig() {
     },
     runtime: {
       browserAdapter: process.env.BROWSER_ADAPTER || 'playwright-cdp',
-      vbeeAdapter: process.env.VBEE_ADAPTER || 'fake', // 'fake' | 'vbee-preview' (docs/design/08 Phase C)
+      // Catalog source, /health vbeeSession label, and the default for an omitted
+      // control_mode. It does not choose synthesize vs ui_control (design 13).
+      vbeeAdapter: process.env.VBEE_ADAPTER || 'fake', // 'fake' | 'vbee-preview'
       delayPolicy: process.env.DELAY_POLICY || 'none',
       browserCdpUrl: process.env.CDP_URL || 'http://127.0.0.1:9222',
       browserHealthTimeoutMs: intFromEnv('BROWSER_HEALTH_TIMEOUT_MS', 800),

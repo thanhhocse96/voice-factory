@@ -1,6 +1,7 @@
 export class BrowserService {
   constructor({ adapter }) {
     this.adapter = adapter;
+    this._pageChain = Promise.resolve();
   }
 
   async healthcheck() {
@@ -35,6 +36,20 @@ export class BrowserService {
     if (!this.adapter || typeof this.adapter.withPage !== 'function') {
       throw new Error('adapter does not support withPage');
     }
-    return this.adapter.withPage(fn);
+
+    // Serialize page use. connect() stays inside the adapter, which caches
+    // the CDP browser, so this lock does not open a second connection.
+    const previous = this._pageChain;
+    let release;
+    this._pageChain = new Promise((resolve) => {
+      release = resolve;
+    });
+
+    await previous;
+    try {
+      return await this.adapter.withPage(fn);
+    } finally {
+      release();
+    }
   }
 }

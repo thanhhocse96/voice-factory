@@ -3,15 +3,35 @@ import { extractVoicesArray, normalizeVoices } from '../catalog/voice-catalog.js
 
 const VBEE_STUDIO_URL = 'https://studio.vbee.vn';
 const LOGIN_REDIRECT_PATTERN = /auth\.vbee\.vn\/login/i;
+const EDITOR_WRAPPER_SELECTOR = '#editor-wrapper';
+const EDITOR_SELECTOR = '#editor-wrapper [contenteditable="true"]';
 const PREVIEW_BUTTON_SELECTOR = '#try-listening';
 const SYNTHESIS_WS_URL = 'wss://vbee.vn/api/v1/synthesis/demo';
+const SYNTHESIS_WS_PATTERN = /synthesis\/demo/;
 const PREVIEW_CAPTURE_TIMEOUT_MS = 30000;
+const PREVIEW_CLICK_TIMEOUT_MS = 30000;
+const UI_CONTROL_MAX_CHARS = 800;
 const TOKEN_CAPTURE_TIMEOUT_MS = 10000;
 const CATALOG_FETCH_TIMEOUT_MS = 15000;
 const CATALOG_CACHE_TTL_MS = 5 * 60 * 1000;
 
 const STUDIO_READY_TIMEOUT_MS = 15000;
 const STUDIO_READY_POLL_MS = 500;
+
+export function uiControlTypingTimeoutMs(length) {
+  const chars = Math.max(0, Number(length) || 0);
+  return Math.min(30000, 20 * chars + 5000);
+}
+
+function assertUiControlLength(content) {
+  const text = String(content ?? '');
+  if (text.length > UI_CONTROL_MAX_CHARS) {
+    throw new Error(
+      `ui_control rejects text over ${UI_CONTROL_MAX_CHARS} characters (${text.length}). Use request_injection.`
+    );
+  }
+  return text;
+}
 
 export class VbeePreviewAdapter {
   constructor({
@@ -20,6 +40,10 @@ export class VbeePreviewAdapter {
     ensureStudioPage = defaultEnsureStudioPage,
     extractSessionToken = defaultExtractSessionToken,
     requestPreviewSynthesis = defaultRequestPreviewSynthesis,
+    locateEditor = defaultLocateEditor,
+    injectPreviewText = defaultInjectPreviewText,
+    triggerPreview = defaultTriggerPreview,
+    capturePreviewAudioUrl = defaultCapturePreviewAudioUrl,
     fetchCatalogFromPage = defaultFetchCatalogFromPage,
     voicesUrl = '',
     catalogArrayField = '',
@@ -35,6 +59,10 @@ export class VbeePreviewAdapter {
       ensureStudioPage,
       extractSessionToken,
       requestPreviewSynthesis,
+      locateEditor,
+      injectPreviewText,
+      triggerPreview,
+      capturePreviewAudioUrl,
       fetchCatalogFromPage
     };
     this.voicesUrl = voicesUrl;
@@ -47,6 +75,11 @@ export class VbeePreviewAdapter {
 
   async synthesize(job) {
     return this.browserService.withPage((page) => this.#runPreviewFlow(page, job));
+  }
+
+  async synthesizeUiControl(job) {
+    assertUiControlLength(job && job.content);
+    return this.browserService.withPage((page) => this.#runUiControlFlow(page, job));
   }
 
   async listVoices() {
@@ -133,6 +166,55 @@ export class VbeePreviewAdapter {
       localAudioPath: capture.localAudioPath || null,
       metadata: {
         voiceCode: job.voice_code,
+        controlMode: 'request_injection',
+        executionMode: 'vbee_preview_download',
+        format: capture.format || 'mp3',
+        protocolWarnings: capture.protocolWarnings || []
+      }
+    };
+  }
+
+  async #runUiControlFlow(page, job) {
+    // Do not install token capture or call requestPreviewSynthesis here.
+    // The Gateway auth token must never be written into window.__vbeeToken.
+    await this.steps.ensureStudioPage(page);
+
+    const url = page.url();
+    if (LOGIN_REDIRECT_PATTERN.test(url)) {
+      throw new Error('Vbee session not authenticated - redirected to auth.vbee.vn/login (expired session or bot challenge). Log in manually in the managed Brave window.');
+    }
+    if (/\/m\//.test(url)) {
+      throw new Error(`ui_control refuses mobile studio URL (${url}). Use the desktop studio layout or request_injection.`);
+    }
+
+    const editor = await this.steps.locateEditor(page);
+    await this.steps.injectPreviewText(editor, job.content);
+
+    // Arm the listener before the click. The preview socket opens because of that click.
+    const recorder = new VbeePreviewProtocolRecorder();
+    const capturePromise = this.steps.capturePreviewAudioUrl(page, recorder);
+    let capture;
+    try {
+      await this.steps.triggerPreview(page);
+      capture = await capturePromise;
+    } catch (error) {
+      capturePromise.catch(() => {});
+      throw error;
+    }
+
+    if (!capture || !capture.audioUrl) {
+      throw new Error('ui_control finished without an audio URL');
+    }
+
+    return {
+      provider: 'vbee',
+      requestId: capture.requestId || `vbee-ui-${job.id}`,
+      audioUrl: capture.audioUrl,
+      localAudioPath: capture.localAudioPath || null,
+      metadata: {
+        voiceCode: job.voice_code,
+        voiceSource: 'studio-ui-selection',
+        controlMode: 'ui_control',
         executionMode: 'vbee_preview_download',
         format: capture.format || 'mp3',
         protocolWarnings: capture.protocolWarnings || []
@@ -371,6 +453,123 @@ async function defaultRequestPreviewSynthesis(page, job, recorder) {
       ? []
       : verification.missing.map((m) => `missing ${m.direction} ${m.type}${m.status ? ` (${m.status})` : ''}`)
   };
+}
+
+async function defaultLocateEditor(page) {
+  const wrapper = page.locator(EDITOR_WRAPPER_SELECTOR);
+  if (!(await wrapper.count())) {
+    throw new Error('ui_control requires #editor-wrapper. The studio desktop editor is missing (mobile layout or UI change).');
+  }
+
+  const editor = page.locator(EDITOR_SELECTOR);
+  if (!(await editor.count())) {
+    throw new Error('ui_control could not find #editor-wrapper [contenteditable="true"].');
+  }
+  return editor;
+}
+
+async function defaultInjectPreviewText(editor, content) {
+  const text = assertUiControlLength(content);
+  await editor.click();
+  const page = editor.page();
+  await page.keyboard.press('Control+A');
+  await page.keyboard.press('Delete');
+
+  const timeout = uiControlTypingTimeoutMs(text.length);
+  try {
+    await editor.pressSequentially(text, { delay: 20, timeout });
+  } catch (error) {
+    const detail = error && error.message ? error.message : 'unknown';
+    throw new Error(`ui_control typing stalled (${text.length} characters, timeout ${timeout}ms): ${detail}`);
+  }
+}
+
+async function defaultTriggerPreview(page) {
+  await page.keyboard.press('Control+A');
+  try {
+    await page.locator(PREVIEW_BUTTON_SELECTOR).click({ timeout: PREVIEW_CLICK_TIMEOUT_MS });
+  } catch (error) {
+    const detail = error && error.message ? error.message : 'unknown';
+    throw new Error(
+      `ui_control could not click #try-listening (disabled or missing, timeout ${PREVIEW_CLICK_TIMEOUT_MS}ms): ${detail}`
+    );
+  }
+}
+
+async function defaultCapturePreviewAudioUrl(page, recorder) {
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    let activeSocket = null;
+
+    const timeout = setTimeout(() => {
+      finish(() => reject(new Error('ui_control timed out waiting for a SYNTHESIS SUCCESS frame')));
+    }, PREVIEW_CAPTURE_TIMEOUT_MS);
+
+    function finish(action) {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timeout);
+      page.off('websocket', onWebSocket);
+      if (activeSocket) {
+        activeSocket.off('framesent', onFrameSent);
+        activeSocket.off('framereceived', onFrameReceived);
+      }
+      action();
+    }
+
+    function parseFrame(payload) {
+      const text = typeof payload === 'string' ? payload : payload.toString('utf8');
+      try {
+        return JSON.parse(text);
+      } catch {
+        return null;
+      }
+    }
+
+    function onFrameSent({ payload }) {
+      const parsed = parseFrame(payload);
+      if (!parsed || parsed.type === 'PING' || parsed.type === 'PONG') return;
+      recorder.record({
+        direction: 'client',
+        type: parsed.type,
+        payload: redactSensitiveFields(parsed)
+      });
+    }
+
+    function onFrameReceived({ payload }) {
+      const parsed = parseFrame(payload);
+      if (!parsed || parsed.type === 'PING' || parsed.type === 'PONG') return;
+
+      const semanticStatus = (parsed.result && parsed.result.status) || parsed.status || null;
+      recorder.record({
+        direction: 'server',
+        type: parsed.type,
+        status: semanticStatus,
+        payload: redactSensitiveFields(parsed)
+      });
+
+      if (parsed.type === 'SYNTHESIS' && parsed.result && parsed.result.status === 'SUCCESS' && parsed.result.audio_link) {
+        const verification = recorder.verifyExpectedPreviewSequence();
+        finish(() => resolve({
+          audioUrl: parsed.result.audio_link,
+          requestId: parsed.result.request_id || null,
+          format: 'mp3',
+          protocolWarnings: verification.ok
+            ? []
+            : verification.missing.map((item) => `missing ${item.direction} ${item.type}${item.status ? ` (${item.status})` : ''}`)
+        }));
+      }
+    }
+
+    function onWebSocket(ws) {
+      if (!SYNTHESIS_WS_PATTERN.test(ws.url())) return;
+      activeSocket = ws;
+      ws.on('framesent', onFrameSent);
+      ws.on('framereceived', onFrameReceived);
+    }
+
+    page.on('websocket', onWebSocket);
+  });
 }
 
 export function redactSensitiveFields(value) {

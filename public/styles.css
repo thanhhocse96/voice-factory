@@ -47,7 +47,8 @@ body {
 
 button,
 input,
-textarea {
+textarea,
+select {
   font: inherit;
 }
 
@@ -232,7 +233,8 @@ label,
 }
 
 textarea,
-input {
+input,
+select {
   width: 100%;
   border: 1px solid var(--line);
   border-radius: 6px;
@@ -247,13 +249,15 @@ textarea {
   padding: 12px;
 }
 
-input {
+input,
+select {
   height: 40px;
   padding: 0 10px;
 }
 
 textarea:focus,
-input:focus {
+input:focus,
+select:focus {
   border-color: var(--accent);
   box-shadow: 0 0 0 3px rgba(19, 124, 114, 0.14);
 }
