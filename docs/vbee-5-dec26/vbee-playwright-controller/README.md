@@ -3,16 +3,34 @@
 Khung điều khiển dựa trên báo cáo kiểm chứng ngày 14/12/2026
 (`../vbee-5-beta-controller-report-2026-12-14.md`).
 
+## Lý do xây dựng repo
+
+Tài khoản có hai bể điểm: 3.000.000 điểm gói VIP+ hiện tại dùng được
+cho API, và 10.589.911 điểm gói cũ không hỗ trợ API, không dùng cho
+giọng nâng cao trở lên, hết hạn 24/02/2027. Người dùng đã hỏi Vbee
+chuyển điểm gói cũ sang API và bị từ chối. Vì vậy repo này tồn tại để
+**tiêu hết bể điểm cũ qua giao diện Studio trước hạn**, thay vì để nó
+hết hạn vô ích, đồng thời giữ bể 3 triệu điểm API cho việc thật cần API.
+
+Người dùng xác nhận sẽ mua duy trì để giữ điểm, nên không có áp lực
+hạn chót; yêu cầu thật là worker chạy liên tục, kể cả khi người dùng
+ngủ. Vì vậy hàng đợi cần lease/heartbeat, khôi phục job dở dang sau
+khi worker chết, backoff khi lỗi và khóa chống trùng để không tốn
+điểm hai lần cho cùng một nội dung (xem `src/queue-recovery.mjs`).
+
 ## Kiến trúc
 
-- **API chính thức là đường chính** cho tạo audio hàng loạt
-  (`src/official-api.mjs`). Endpoint và cách xác thực lấy từ tài liệu
-  chính thức mục "Tích hợp API", điền vào `config.json` mục `api`.
-  API key đọc từ biến môi trường `VBEE_API_KEY`, không ghi vào file,
-  không in ra log.
-- **Playwright là đường giao diện** (`src/controller.mjs`) cho đăng nhập
-  thủ công một lần, chọn giọng, nghe thử miễn phí và tạo audio qua UI
-  khi cần. Neo theo aria-label đã kiểm chứng, không theo tọa độ.
+- **Playwright qua giao diện Studio là đường chính** (`src/controller.mjs`)
+  để tiêu điểm gói cũ: đăng nhập thủ công một lần, chọn giọng cơ bản,
+  nghe thử, tạo audio, tải file. Neo theo aria-label đã kiểm chứng,
+  không theo tọa độ.
+- **Nghe thử miễn phí là bước thăm dò trước khi tốn điểm**: kiểm tra
+  phát âm, giọng, và những đoạn văn bản nhạy cảm có nguy cơ bị chặn
+  bởi bộ lọc từ ngữ của nền tảng, trước khi quyết định tạo thật.
+- **API chính thức là đường dự trữ** (`src/official-api.mjs`) cho
+  realtime, giọng nâng cao và tích hợp hệ thống, trong hạn mức
+  3.000.000 điểm/năm của gói VIP+. Token/App-Id đọc từ biến môi trường
+  `VBEE_API_TOKEN`/`VBEE_APP_ID`, không ghi vào file, không in ra log.
 - **Quan sát API chỉ đọc**: controller ghi lại method/host/path/status
   của lưu lượng `/synthesis` và `/requests` để đối chiếu trạng thái.
   Không đọc, không lưu, không in token, cookie hay URL ký tạm.
